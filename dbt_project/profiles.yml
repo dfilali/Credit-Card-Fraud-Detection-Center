@@ -1,0 +1,7 @@
+credit_card_fraud:
+  outputs:
+    dev:
+      type: duckdb
+      path: "/Users/filalidhia/Projets/Credit-Card-Fraud-Detection-main/data/creditcard.duckdb"
+      threads: 4
+  target: dev

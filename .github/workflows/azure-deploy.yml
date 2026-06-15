@@ -1,0 +1,82 @@
+name: Azure Continuous Deployment
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - 'src/**'
+      - 'infra/**'
+      - 'Dockerfile'
+      - 'Dockerfile.dashboard'
+      - '.github/workflows/azure-deploy.yml'
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    env:
+      RESOURCE_GROUP: finshield-mlops-rg
+      LOCATION: westeurope
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v3
+
+    - name: Azure Login
+      uses: azure/login@v1
+      with:
+        creds: ${{ secrets.AZURE_CREDENTIALS }}
+
+    - name: Create Resource Group if not exists
+      run: |
+        az group create --name ${{ env.RESOURCE_GROUP }} --location ${{ env.LOCATION }}
+
+    - name: Deploy Infrastructure (Azure Bicep)
+      id: deploy-infra
+      uses: azure/arm-deploy@v1
+      with:
+        resourceGroupName: ${{ env.RESOURCE_GROUP }}
+        template: ./infra/main.bicep
+        parameters: location=${{ env.LOCATION }}
+
+    - name: Set outputs from Bicep deployment
+      run: |
+        ACR_NAME=$(az resource list --resource-group ${{ env.RESOURCE_GROUP }} --resource-type "Microsoft.ContainerRegistry/registries" --query "[0].name" -o tsv)
+        echo "ACR_NAME=$ACR_NAME" >> $GITHUB_ENV
+        echo "ACR_LOGIN_SERVER=$ACR_NAME.azurecr.io" >> $GITHUB_ENV
+
+    - name: Log in to Azure Container Registry (ACR)
+      run: |
+        az acr login --name ${{ env.ACR_NAME }}
+
+    - name: Build and Push API Container Image
+      run: |
+        IMAGE_TAG=${{ github.sha }}
+        API_IMAGE_URI="${{ env.ACR_LOGIN_SERVER }}/finshield-api:$IMAGE_TAG"
+        docker build -t $API_IMAGE_URI -f Dockerfile .
+        docker push $API_IMAGE_URI
+        echo "API_IMAGE_URI=$API_IMAGE_URI" >> $GITHUB_ENV
+
+    - name: Build and Push Dashboard Container Image
+      run: |
+        IMAGE_TAG=${{ github.sha }}
+        DASH_IMAGE_URI="${{ env.ACR_LOGIN_SERVER }}/finshield-dashboard:$IMAGE_TAG"
+        docker build -t $DASH_IMAGE_URI -f Dockerfile.dashboard .
+        docker push $DASH_IMAGE_URI
+        echo "DASH_IMAGE_URI=$DASH_IMAGE_URI" >> $GITHUB_ENV
+
+    - name: Deploy API and Dashboard to Azure Container Apps
+      run: |
+        # Update Bicep configuration with built images
+        az deployment group create \
+          --resource-group ${{ env.RESOURCE_GROUP }} \
+          --template-file ./infra/main.bicep \
+          --parameters \
+            location=${{ env.LOCATION }} \
+            apiImage=${{ env.API_IMAGE_URI }} \
+            dashboardImage=${{ env.DASH_IMAGE_URI }}
